@@ -1,0 +1,164 @@
+name: Deployment pipeline
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+
+env:
+  NODE_VERSION: 24
+
+jobs:
+  lint_and_build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --legacy-peer-deps
+      - name: Lint backend
+        working-directory: backend
+        run: npm run lint
+      - name: Type check backend
+        working-directory: backend
+        run: npm run tsc
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --legacy-peer-deps
+      - name: Lint frontend
+        working-directory: frontend
+        run: npm run lint
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+  api_tests:
+    needs: [lint_and_build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            api-tests/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --legacy-peer-deps
+      - name: Start backend
+        working-directory: backend
+        run: npm start &
+      - name: Install API test dependencies
+        working-directory: api-tests
+        run: npm ci
+      - name: Wait for backend
+        run: npx wait-on http://localhost:3001/api/ping --timeout 60000
+      - name: Run API tests
+        working-directory: api-tests
+        run: npm test
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: api-tests-report
+          path: api-tests/playwright-report/
+          retention-days: 30
+
+  e2e_tests:
+    needs: [lint_and_build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+            e2e-tests/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --legacy-peer-deps
+      - name: Start backend
+        working-directory: backend
+        run: npm start &
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --legacy-peer-deps
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+      - name: Start frontend preview
+        working-directory: frontend
+        run: npx vite preview --port 5173 --strictPort &
+      - name: Install e2e test dependencies
+        working-directory: e2e-tests
+        run: npm ci
+      - name: Install Playwright browsers
+        working-directory: e2e-tests
+        run: npx playwright install --with-deps chromium
+      - name: Wait for servers
+        run: npx wait-on http://localhost:3001/api/ping http://localhost:5173 --timeout 60000
+      - name: Run e2e tests
+        working-directory: e2e-tests
+        run: npm test
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-tests-report
+          path: e2e-tests/playwright-report/
+          retention-days: 30
+
+  deploy:
+    needs: [lint_and_build, api_tests, e2e_tests]
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger deployment
+        run: curl --fail ${{ secrets.RENDER_DEPLOY_HOOK }}
+
+  notify_success:
+    needs: [deploy]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify deploy success
+        uses: sarisia/actions-status-discord@v1
+        with:
+          webhook: ${{ secrets.DISCORD_WEBHOOK }}
+
+  notify_failure:
+    needs: [lint_and_build, api_tests, e2e_tests, deploy]
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: sarisia/actions-status-discord@v1
+        with:
+          webhook: ${{ secrets.DISCORD_WEBHOOK }}
+          title: "Build failed"
+          description: "commit ${{ github.event.head_commit.url || github.event.pull_request.html_url }} by ${{ github.actor }} broke the build"
+
+  tag_release:
+    needs: [deploy]
+    if: ${{ !contains(join(github.event.commits.*.message), '#skip') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Bump version and push tag
+        uses: anothrNick/github-tag-action@1.75.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFAULT_BUMP: "patch"
