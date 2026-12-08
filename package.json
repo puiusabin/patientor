@@ -1,0 +1,25 @@
+{
+  "name": "patientor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "npm ci --prefix backend --legacy-peer-deps && npm ci --prefix frontend --legacy-peer-deps && npm ci --prefix api-tests && npm ci --prefix e2e-tests && npx --prefix e2e-tests playwright install chromium",
+    "dev": "concurrently -n backend,frontend -c blue,magenta \"npm run dev --prefix backend\" \"npm run dev --prefix frontend\"",
+    "build": "npm run build --prefix frontend",
+    "start": "npm run build && concurrently -n backend,frontend -c blue,magenta \"npm run start:backend\" \"npm run start:frontend\"",
+    "start:backend": "npm start --prefix backend",
+    "start:frontend": "npm run preview --prefix frontend -- --port 5173 --strictPort",
+    "lint": "npm run lint --prefix backend && npm run lint --prefix frontend",
+    "typecheck": "npm run tsc --prefix backend",
+    "check": "npm run lint && npm run typecheck && npm run build",
+    "test": "npm run test:api && npm run test:e2e",
+    "test:api": "start-server-and-test start:backend http://localhost:3001/api/ping test:api:run",
+    "test:api:run": "npm test --prefix api-tests",
+    "test:e2e": "npm run build && start-server-and-test start:backend http://localhost:3001/api/ping start:frontend http://localhost:5173 test:e2e:run",
+    "test:e2e:run": "npm test --prefix e2e-tests"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "start-server-and-test": "^3.0.13"
+  }
+}
